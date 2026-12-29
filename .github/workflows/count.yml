@@ -1,0 +1,52 @@
+# Asks VANTHERA's service from outside whether it runs. Writes down how often it was asked and how often it answered.
+name: Is it up?
+on:
+  schedule:
+    - cron: '4-54/10 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: count
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask, at most three times
+        id: ask
+        env:
+          ADDRESS: https://app.vanthera.io/health
+        run: |
+          answered=0
+          for try in 1 2 3; do
+            said=$(curl --silent --show-error --max-time 10 --write-out '\n%{http_code} %{time_total}' "$ADDRESS" 2>&1 || true)
+            echo "$(date -u +%FT%TZ) try $try: $said"
+            if [ "$(echo "$said" | tail -n 1 | cut -d' ' -f1)" = 200 ] && echo "$said" | grep -q '"ok":true'; then
+              answered=1
+              break
+            fi
+            if [ "$try" != 3 ]; then sleep 20; fi
+          done
+          echo "answered=$answered" >> "$GITHUB_OUTPUT"
+      - name: Write the count down
+        env:
+          ANSWERED: ${{ steps.ask.outputs.answered }}
+        run: |
+          python3 - <<'PY'
+          import csv, datetime, os, pathlib
+          day = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
+          file = pathlib.Path('days.csv')
+          rows = list(csv.reader(file.open())) if file.exists() else [['day', 'asked', 'answered']]
+          if rows[-1][0] != day:
+              rows.append([day, '0', '0'])
+          rows[-1] = [day, str(int(rows[-1][1]) + 1), str(int(rows[-1][2]) + int(os.environ['ANSWERED']))]
+          with file.open('w', newline='') as out:
+              csv.writer(out, lineterminator='\n').writerows(rows)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add days.csv
+          git commit -m "$(tail -n 1 days.csv)"
+          git pull --rebase
+          git push
